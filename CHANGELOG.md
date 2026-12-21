@@ -1,6 +1,11 @@
 # Changelog / 已实现功能
 
 
+## v1.2.14 - 2026-12-21
+
+### Fixed
+- 修复桌面打包时 Tauri 前端包与 Rust crate 版本不匹配导致 `tauri build` 失败：固定 `@tauri-apps/api` 2.11.0、`@tauri-apps/plugin-dialog` 2.7.1、`@tauri-apps/plugin-opener` 2.5.4、`@tauri-apps/cli` 2.11.2
+
 ## v1.2.13 - 2026-12-21
 
 ### Security
