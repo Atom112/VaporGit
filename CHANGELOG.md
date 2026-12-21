@@ -1,6 +1,17 @@
 # Changelog / 已实现功能
 
 
+## v1.2.13 - 2026-12-21
+
+### Security
+- 修复 Dependabot 告警涉及的依赖漏洞：
+  - npm：`vite` 8.4.5、`vitest` / `@vitest/mocker` 4.1.12、`cross-spawn` 7.1.2、`terser` 5.51.4、`seroval` 1.6.12、`postcss` 8.5.35、`source-map-js` 1.3.0、`browserslist` 4.30.0、`baseline-browser-mapping` 2.11.46、`nanoid` 3.3.20、`semver` 6.3.2、`valibot` 1.6.0、`solid-js` 1.9.21
+  - Rust：`git2` 0.20.4、`cookie` 0.18.4、`rustls` 0.23.49、`quinn-proto` 0.11.19、`serde_with` 3.25.0
+  - 剩余 `glib` 0.18.5 告警受上游 `gtk` 0.18（Tauri 2 依赖）限制，暂时无法升级修复
+
+### Changed
+- 移除 `rolldown` 版本锁定，交由 Vite 自动匹配兼容版本
+
 ## v1.2.12 - 2026-12-21
 
 ### Fixed
