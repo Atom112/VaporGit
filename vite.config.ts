@@ -27,7 +27,10 @@ export default defineConfig(async () => ({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || false,
+    // Node resolves `localhost` to ::1 first on Windows, which makes Vite
+    // listen on IPv6 only while Tauri polls/loads http://localhost:1420 over
+    // IPv4 and waits forever. Bind IPv4 loopback explicitly.
+    host: host || "127.0.0.1",
     hmr: host
       ? {
           protocol: "ws",

@@ -1,4 +1,4 @@
-import { Component, createEffect, createMemo, createSignal, Show, For, onCleanup } from 'solid-js';
+import { Component, createEffect, createMemo, createSignal, Show, For, onCleanup, onMount } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { tt } from '../../i18n';
 import { describeError } from '../../lib/gitErrorDesc';
@@ -38,9 +38,32 @@ interface CommitGraphProps {
 
 const CommitGraph: Component<CommitGraphProps> = (props) => {
   let canvasRef: HTMLCanvasElement | undefined;
+  let scrollRef: HTMLDivElement | undefined;
 
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
   const [hoverProgress, setHoverProgress] = createSignal(0);
+  // Visible viewport of the scroll container. The canvas is sized to this
+  // viewport (never to the full graph) so large graphs cannot exceed the
+  // browser's maximum canvas dimensions.
+  const [viewport, setViewport] = createSignal({ width: 0, height: 0, scrollLeft: 0, scrollTop: 0 });
+
+  const syncViewport = () => {
+    if (!scrollRef) return;
+    setViewport({
+      width: scrollRef.clientWidth,
+      height: scrollRef.clientHeight,
+      scrollLeft: scrollRef.scrollLeft,
+      scrollTop: scrollRef.scrollTop,
+    });
+  };
+
+  onMount(() => {
+    syncViewport();
+    if (!scrollRef) return;
+    const ro = new ResizeObserver(syncViewport);
+    ro.observe(scrollRef);
+    onCleanup(() => ro.disconnect());
+  });
 
   // Context menu state with animation phase
   const [ctxMenu, setCtxMenu] = createSignal<{
@@ -56,7 +79,32 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
     if (targetProgress === 0) setHoveredNodeId(null);
   }
 
-  const maxLane = () => Math.max(...props.graphData.nodes.map((n) => n.lane), 0);
+  const nodeById = createMemo(() => {
+    const map = new Map<string, GraphNode>();
+    for (const node of props.graphData.nodes) map.set(node.id, node);
+    return map;
+  });
+
+  // Commits with more than one outgoing parent edge (merge commits).
+  const mergeFrom = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const edge of props.graphData.edges) {
+      counts.set(edge.from, (counts.get(edge.from) ?? 0) + 1);
+    }
+    const set = new Set<string>();
+    for (const [id, count] of counts) {
+      if (count > 1) set.add(id);
+    }
+    return set;
+  });
+
+  const maxLane = createMemo(() => {
+    let max = 0;
+    for (const n of props.graphData.nodes) {
+      if (n.lane > max) max = n.lane;
+    }
+    return max;
+  });
 
   const graphWidth = () => (maxLane() + 1) * H_SPACE + MARGIN_LEFT + GRAPH_RIGHT_PAD;
   const canvasWidth = () => graphWidth() + DASH_LEN + INFO_GAP;
@@ -67,8 +115,9 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
   const inferredLabels = createMemo(() => {
     // Build children lookup: parent ID → child nodes
     const childrenOf = new Map<string, GraphNode[]>();
+    const byId = nodeById();
     for (const edge of props.graphData.edges) {
-      const child = props.graphData.nodes.find((n) => n.id === edge.from);
+      const child = byId.get(edge.from);
       if (!child) continue;
       const arr = childrenOf.get(edge.to);
       if (arr) arr.push(child);
@@ -104,10 +153,10 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
   }
 
   function hitTestNode(mx: number, my: number): GraphNode | null {
-    if (!canvasRef) return null;
-    const rect = canvasRef.getBoundingClientRect();
-    const px = mx - rect.left;
-    const py = my - rect.top;
+    if (!scrollRef) return null;
+    const rect = scrollRef.getBoundingClientRect();
+    const px = mx - rect.left + scrollRef.scrollLeft;
+    const py = my - rect.top + scrollRef.scrollTop;
     for (let i = props.graphData.nodes.length - 1; i >= 0; i--) {
       const node = props.graphData.nodes[i];
       const pos = nodePos(node);
@@ -118,22 +167,18 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
     return null;
   }
 
-  let cacheCanvas: HTMLCanvasElement | null = null;
-  let cacheKey = '';
-
-  function drawEdges(ctx: CanvasRenderingContext2D) {
-    // Build a lookup for merge commits (nodes with multiple outgoing parent edges)
-    const mergeFrom = new Set<string>();
-    for (const e of props.graphData.edges) {
-      if (mergeFrom.has(e.from)) continue;
-      const count = props.graphData.edges.filter((ee) => ee.from === e.from).length;
-      if (count > 1) mergeFrom.add(e.from);
-    }
+  function drawEdges(ctx: CanvasRenderingContext2D, minRow: number, maxRow: number) {
+    const byId = nodeById();
+    const merges = mergeFrom();
 
     for (const edge of props.graphData.edges) {
-      const fromNode = props.graphData.nodes.find((n) => n.id === edge.from);
-      const toNode = props.graphData.nodes.find((n) => n.id === edge.to);
+      const fromNode = byId.get(edge.from);
+      const toNode = byId.get(edge.to);
       if (!fromNode || !toNode) continue;
+      // Skip edges completely outside the visible row window.
+      const loRow = Math.min(fromNode.row, toNode.row);
+      const hiRow = Math.max(fromNode.row, toNode.row);
+      if (hiRow < minRow || loRow > maxRow) continue;
 
       const from = nodePos(fromNode); // child (newer commit)
       const to = nodePos(toNode);     // parent (older commit)
@@ -141,7 +186,7 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
       // GitKraken colour rule: merge edges take the colour of the
       // *destination* lane (the branch being merged into); regular edges
       // take the colour of the *source* lane.
-      const colorLane = mergeFrom.has(edge.from) ? toNode.lane : fromNode.lane;
+      const colorLane = merges.has(edge.from) ? toNode.lane : fromNode.lane;
       const color = COLORS[colorLane % COLORS.length];
 
       ctx.beginPath();
@@ -149,7 +194,7 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
         // Same-lane: straight vertical line
         ctx.moveTo(from.x, from.y + NODE_R);
         ctx.lineTo(to.x, to.y - NODE_R);
-      } else if (mergeFrom.has(edge.from)) {
+      } else if (merges.has(edge.from)) {
         // Merge edge (child has multiple parents, this is the extra parent):
         // draw in reverse — from parent (below) toward child (above).
         // vertical in parent's lane up to child's row, then rounded corner,
@@ -181,9 +226,10 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
     }
   }
 
-  function drawDashedLines(ctx: CanvasRenderingContext2D) {
+  function drawDashedLines(ctx: CanvasRenderingContext2D, minRow: number, maxRow: number) {
     const dashEnd = canvasWidth() - 2;
     for (const node of props.graphData.nodes) {
+      if (node.row < minRow || node.row > maxRow) continue;
       const pos = nodePos(node);
       ctx.beginPath();
       ctx.setLineDash([4, 4]);
@@ -196,8 +242,9 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
     }
   }
 
-  function drawBaseNodes(ctx: CanvasRenderingContext2D) {
+  function drawBaseNodes(ctx: CanvasRenderingContext2D, minRow: number, maxRow: number) {
     for (const node of props.graphData.nodes) {
+      if (node.row < minRow || node.row > maxRow) continue;
       const pos = nodePos(node);
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, NODE_R, 0, Math.PI * 2);
@@ -253,46 +300,60 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
 
   function draw() {
     const canvas = canvasRef;
-    if (!canvas) return;
+    const scroller = scrollRef;
+    if (!canvas || !scroller) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const vp = viewport();
+    if (vp.width <= 0 || vp.height <= 0) return;
+
+    // Size the backing store to the visible viewport, never the full graph.
+    // A 2000-commit graph is ~104k px tall; a full-size canvas exceeds the
+    // browser's maximum canvas dimensions and renders as a broken image.
+    const width = Math.min(canvasWidth(), vp.width);
+    const height = Math.min(totalHeight(), vp.height);
+    if (width <= 0 || height <= 0) return;
+
     const dpr = window.devicePixelRatio || 1;
-    const width = canvasWidth();
-    const height = totalHeight();
+    const pixelWidth = Math.round(width * dpr);
+    const pixelHeight = Math.round(height * dpr);
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    const cssWidth = `${width}px`;
+    const cssHeight = `${height}px`;
+    if (canvas.style.width !== cssWidth) canvas.style.width = cssWidth;
+    if (canvas.style.height !== cssHeight) canvas.style.height = cssHeight;
 
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+    // Content coordinates at the canvas' top-left corner. The canvas is
+    // sticky inside the scroll container, so derive the offset from the
+    // live rects (covers both sticky and edge-clamped positions).
+    const scrollerRect = scroller.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    const originX = scroller.scrollLeft + (canvasRect.left - scrollerRect.left);
+    const originY = scroller.scrollTop + (canvasRect.top - scrollerRect.top);
 
-    const newKey = `${width}x${height}:${props.graphData.nodes.length}:${props.graphData.edges.length}`;
+    // Only draw rows intersecting the visible window (plus a small buffer).
+    const lastIndex = props.graphData.nodes.length - 1;
+    const firstRow = Math.max(0, Math.floor((originY - MARGIN_TOP) / V_SPACE) - 2);
+    const lastRow = Math.min(lastIndex, Math.ceil((originY + height - MARGIN_TOP) / V_SPACE) + 2);
 
-    if (!cacheCanvas || cacheKey !== newKey) {
-      cacheKey = newKey;
-      if (!cacheCanvas) cacheCanvas = document.createElement('canvas');
-      cacheCanvas.width = width * dpr;
-      cacheCanvas.height = height * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    ctx.save();
+    ctx.translate(-originX, -originY);
 
-      const cctx = cacheCanvas.getContext('2d')!;
-      cctx.scale(dpr, dpr);
-      cctx.clearRect(0, 0, width, height);
-      drawEdges(cctx);
-      drawDashedLines(cctx);
-      drawBaseNodes(cctx);
-    }
-
-    // Blit cached static content
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(cacheCanvas, 0, 0);
-
-    // Draw dynamic overlays (un-cached: animated + interactive)
-    ctx.scale(dpr, dpr);
-    drawHeadNode(ctx);  // animated HEAD glow
+    drawEdges(ctx, firstRow, lastRow);
+    drawDashedLines(ctx, firstRow, lastRow);
+    drawBaseNodes(ctx, firstRow, lastRow);
+    drawHeadNode(ctx);  // HEAD ring/glow
     drawNodeOverlay(ctx); // selected/hovered nodes
+
+    ctx.restore();
   }
 
   createEffect(() => {
+    viewport();
     hoveredNodeId();
     hoverProgress();
     draw();
@@ -608,16 +669,27 @@ const CommitGraph: Component<CommitGraphProps> = (props) => {
 
   return (
     <>
-    <div class="relative h-full overflow-auto">
+    <div
+      ref={(el) => { scrollRef = el; }}
+      class="relative h-full overflow-auto"
+      onScroll={syncViewport}
+    >
       <div class="flex items-start" style="min-width: 100%;">
-        <canvas
-          ref={(el) => { canvasRef = el; }}
-          onMouseMove={handleMouseMove}
-          onMouseLeave={handleMouseLeave}
-          onClick={handleCanvasClick}
-          onContextMenu={handleCanvasContextMenu}
-          class="block shrink-0"
-        />
+        {/* Spacer reserving the full graph size; the canvas itself is
+            viewport-sized and sticky so it always covers the visible area. */}
+        <div
+          class="relative shrink-0"
+          style={{ width: `${canvasWidth()}px`, height: `${totalHeight()}px` }}
+        >
+          <canvas
+            ref={(el) => { canvasRef = el; }}
+            onMouseMove={handleMouseMove}
+            onMouseLeave={handleMouseLeave}
+            onClick={handleCanvasClick}
+            onContextMenu={handleCanvasContextMenu}
+            class="sticky top-0 left-0 block"
+          />
+        </div>
 
         {/* Info blocks as HTML elements with CSS transitions */}
         <div
