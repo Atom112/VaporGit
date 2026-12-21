@@ -1,6 +1,14 @@
 # Changelog / 已实现功能
 
 
+## v1.2.12 - 2026-12-21
+
+### Fixed
+- 修复分支/提交较多时提交图渲染失败（画布尺寸超出浏览器上限，显示为空白和破损图片图标）
+  - 提交图画布改为视口大小并随滚动重绘，只绘制可见行，支持大量分支下的横向/纵向滚动
+  - 移除整图缓存并建立节点/合并点索引，修复滚动后节点悬停与点击命中偏移
+- 修复 Windows 上 `tauri dev` 卡在 `Waiting for your frontend dev server to start on http://localhost:1420/`：Vite 开发服务器显式绑定 IPv4 回环地址 `127.0.0.1`（Node 优先将 localhost 解析为 `::1`）
+
 ## v1.2.11 - 2026-07-30
 
 ### Changed
